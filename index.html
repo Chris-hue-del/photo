@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="照片壓縮器">
+    <title>iOS 照片壓縮器</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- 引入 EXIF 處理庫 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/piexifjs/1.0.6/piexif.js"></script>
+    <!-- [新增] 引入 HEIC 解碼庫以支援 iOS 原生照片 -->
+    <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
+    
+    <script>
+        tailwind.config = { theme: { extend: { colors: { iosBlue: '#007AFF', iosGray: '#F2F2F7', } } } }
+    </script>
+    <style>
+        body { -webkit-tap-highlight-color: transparent; background-color: #F2F2F7; }
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom, 20px); }
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+        .drag-over { border-color: #007AFF !important; background-color: #EBF5FF !important; }
+        /* 新增：處理中動畫鎖定時的樣式 */
+        .processing-lock { pointer-events: none; filter: grayscale(20%); opacity: 0.8; }
+    </style>
+</head>
+<body class="text-gray-900 font-sans antialiased min-h-screen flex flex-col relative pb-32">
+
+    <header class="bg-white px-4 py-4 shadow-sm sticky top-0 z-30 flex justify-between items-center">
+        <h1 class="text-xl font-bold text-gray-900 flex items-center gap-2">
+            <i class="fa-solid fa-compress text-iosBlue"></i> 照片壓縮器
+        </h1>
+        <div class="flex gap-3 items-center">
+            <button id="pwaInstallBtn" class="text-sm bg-blue-50 text-iosBlue px-2 py-1 rounded-md font-medium hidden">
+                <i class="fa-solid fa-arrow-up-from-bracket"></i> 安裝 App
+            </button>
+            <button id="clearAllBtn" class="text-sm text-red-500 font-medium hidden px-2 py-1 active:opacity-70">
+                清空
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-lg mx-auto w-full p-4 space-y-4">
+        
+        <div class="bg-blue-50 border border-blue-100 p-4 rounded-2xl flex items-start gap-3">
+            <i class="fa-solid fa-shield-halved text-iosBlue mt-1"></i>
+            <div class="text-sm text-blue-800 leading-relaxed">
+                <p class="font-bold mb-1">無痕本地處理 & 保留資訊</p>
+                <p>完美保留<b>拍攝時間、GPS 位置與相機參數</b>。處理皆在手機端完成，支援 HEIC/JPG/PNG 格式。</p>
+            </div>
+        </div>
+
+        <div class="bg-white p-5 rounded-2xl shadow-sm">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="font-semibold flex items-center gap-2 text-gray-700">
+                    <i class="fa-solid fa-sliders text-gray-400"></i>
+                    壓縮畫質設定
+                </h2>
+                <span id="qualityDisplay" class="text-iosBlue font-bold bg-blue-50 px-3 py-1 rounded-full text-sm">70%</span>
+            </div>
+            <input type="range" id="qualitySlider" min="10" max="100" step="10" value="70" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-[#007AFF]">
+            <div class="flex justify-between text-xs text-gray-400 mt-2">
+                <span>檔案最小</span>
+                <span>畫質最佳</span>
+            </div>
+        </div>
+
+        <label for="fileInput" id="uploadArea" class="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-blue-300 rounded-2xl cursor-pointer bg-white hover:bg-blue-50 transition-colors">
+            <div class="flex flex-col items-center justify-center pt-5 pb-6 pointer-events-none">
+                <i class="fa-regular fa-image text-3xl mb-2 text-iosBlue"></i>
+                <p class="text-sm font-semibold text-iosBlue">點擊選擇照片</p>
+                <p class="text-xs text-gray-400 mt-1">支援多選，將自動轉為高相容 JPEG</p>
+            </div>
+            <!-- [修正] 確保 iOS 可以正確選擇 HEIC 檔案 -->
+            <input id="fileInput" type="file" class="hidden" multiple accept="image/jpeg, image/png, image/heic, .heic, .heif, image/webp" />
+        </label>
+
+        <div id="fileListContainer" class="bg-white rounded-2xl shadow-sm overflow-hidden hidden">
+            <div class="bg-gray-50 px-4 py-3 border-b border-gray-100 flex justify-between items-center text-sm">
+                <span class="font-semibold text-gray-700" id="selectedCount">已選 0 張</span>
+                <span class="text-green-600 font-medium hidden" id="savedSpace"></span>
+            </div>
+            <ul id="fileList" class="divide-y divide-gray-100 max-h-[50vh] overflow-y-auto overscroll-contain"></ul>
+        </div>
+    </main>
+
+    <div id="bottomBar" class="fixed bottom-0 left-0 right-0 p-4 bg-white/90 backdrop-blur-md border-t border-gray-200 z-20 pb-safe hidden transform transition-transform">
+        <div class="max-w-lg mx-auto w-full flex gap-3">
+            <button id="compressBtn" class="flex-1 bg-iosBlue text-white font-semibold py-3.5 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition-transform">
+                <i class="fa-solid fa-compress"></i> <span>開始壓縮</span>
+            </button>
+            <button id="downloadBtn" class="flex-1 bg-green-500 text-white font-semibold py-3.5 px-4 rounded-xl shadow-sm items-center justify-center gap-2 active:scale-95 transition-transform hidden">
+                <i class="fa-solid fa-arrow-up-right-from-square"></i> 儲存至相簿
+            </button>
+        </div>
+    </div>
+
+    <div id="pwaModal" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-sm hidden">
+        <div class="bg-white rounded-2xl w-full max-w-sm p-6 shadow-xl relative">
+            <button id="closePwaBtn" class="absolute top-4 right-4 text-gray-400 hover:text-gray-600"><i class="fa-solid fa-xmark text-xl"></i></button>
+            <div class="text-center mb-4">
+                <div class="w-16 h-16 bg-blue-500 rounded-2xl mx-auto flex items-center justify-center text-white text-3xl shadow-lg mb-3">
+                    <i class="fa-solid fa-compress"></i>
+                </div>
+                <h3 class="text-xl font-bold">加入主畫面</h3>
+            </div>
+            <p class="text-gray-600 text-sm mb-4 leading-relaxed">
+                將此工具加入手機主畫面，未來當作 App 離線快速開啟：
+            </p>
+            <ol class="text-sm text-gray-700 bg-gray-50 p-4 rounded-xl space-y-3 font-medium">
+                <li>1. 點擊瀏覽器底部的 <i class="fa-solid fa-arrow-up-from-bracket text-iosBlue mx-1"></i> (分享按鈕)</li>
+                <li>2. 向下滑動找到並點擊 <b>「加入主畫面 <i class="fa-regular fa-square-plus text-gray-500 mx-1"></i>」</b></li>
+                <li>3. 點擊右上角「新增」即可。</li>
+            </ol>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. PWA 與動態圖示生成 (免實體檔案) ---
+        const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="115" fill="#007AFF"/><path d="M160 384h192c17.67 0 32-14.33 32-32V160c0-17.67-14.33-32-32-32H160c-17.67 0-32 14.33-32 32v192c0 17.67 14.33 32 32 32zm0-224h192v192H160V160zM224 288l32-48 48 64h-96z" fill="#FFF"/></svg>`;
+        const iconBase64 = "data:image/svg+xml;base64," + btoa(svgIcon);
+
+        const appleIcon = document.createElement('link');
+        appleIcon.rel = 'apple-touch-icon';
+        appleIcon.href = iconBase64;
+        document.head.appendChild(appleIcon);
+
+        const manifest = {
+            name: "照片壓縮器",
+            short_name: "壓縮器",
+            start_url: ".",
+            display: "standalone",
+            background_color: "#F2F2F7",
+            theme_color: "#007AFF",
+            icons: [{ src: iconBase64, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }]
+        };
+        const manifestBlob = new Blob([JSON.stringify(manifest)], {type: 'application/json'});
+        const manifestLink = document.createElement('link');
+        manifestLink.rel = 'manifest';
+        manifestLink.href = URL.createObjectURL(manifestBlob);
+        document.head.appendChild(manifestLink);
+
+        const swCode = `
+            self.addEventListener('install', e => self.skipWaiting());
+            self.addEventListener('activate', e => self.clients.claim());
+            self.addEventListener('fetch', e => {
+                e.respondWith(caches.match(e.request).then(res => res || fetch(e.request)));
+            });
+        `;
+        const swBlob = new Blob([swCode], {type: 'application/javascript'});
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(console.error);
+        }
+
+        const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+        const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+        if (isIos && !isStandalone) document.getElementById('pwaInstallBtn').classList.remove('hidden');
+        
+        document.getElementById('pwaInstallBtn').addEventListener('click', () => document.getElementById('pwaModal').classList.remove('hidden'));
+        document.getElementById('closePwaBtn').addEventListener('click', () => document.getElementById('pwaModal').classList.add('hidden'));
+
+
+        // --- 2. 業務邏輯與 EXIF 處理 ---
+        let filesData = [];
+        let isCompressing = false;
+        
+        const els = {
+            qualitySlider: document.getElementById('qualitySlider'),
+            qualityDisplay: document.getElementById('qualityDisplay'),
+            fileInput: document.getElementById('fileInput'),
+            fileListContainer: document.getElementById('fileListContainer'),
+            fileList: document.getElementById('fileList'),
+            selectedCount: document.getElementById('selectedCount'),
+            savedSpace: document.getElementById('savedSpace'),
+            bottomBar: document.getElementById('bottomBar'),
+            compressBtn: document.getElementById('compressBtn'),
+            downloadBtn: document.getElementById('downloadBtn'),
+            uploadArea: document.getElementById('uploadArea'),
+            clearAllBtn: document.getElementById('clearAllBtn')
+        };
+
+        const formatSize = (bytes) => {
+            if (!bytes || bytes === 0) return '0 B';
+            const k = 1024, sizes = ['B', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+        };
+
+        els.qualitySlider.addEventListener('input', (e) => els.qualityDisplay.textContent = `${e.target.value}%`);
+
+        const handleFiles = (files) => {
+            const newFiles = Array.from(files).map(file => ({
+                id: crypto.randomUUID(),
+                originalFile: file,
+                name: file.name.replace(/\.[^/.]+$/, "") + ".jpg", 
+                originalSize: file.size,
+                compressedFile: null,
+                status: 'pending',
+                previewUrl: URL.createObjectURL(file),
+                errorMessage: ''
+            }));
+            filesData = [...filesData, ...newFiles];
+            els.fileInput.value = ''; 
+            renderList();
+        };
+
+        els.fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+        els.uploadArea.addEventListener('dragover', e => { e.preventDefault(); els.uploadArea.classList.add('drag-over'); });
+        els.uploadArea.addEventListener('dragleave', () => els.uploadArea.classList.remove('drag-over'));
+        els.uploadArea.addEventListener('drop', e => { e.preventDefault(); els.uploadArea.classList.remove('drag-over'); if (e.dataTransfer.files.length > 0) handleFiles(e.dataTransfer.files); });
+
+        window.removeFile = (id) => {
+            if (isCompressing) return;
+            filesData = filesData.filter(f => { if (f.id === id) URL.revokeObjectURL(f.previewUrl); return f.id !== id; });
+            renderList();
+        };
+
+        els.clearAllBtn.addEventListener('click', () => {
+            if (isCompressing) return;
+            filesData.forEach(f => URL.revokeObjectURL(f.previewUrl));
+            filesData = [];
+            renderList();
+        });
+
+        const renderList = () => {
+            if (filesData.length === 0) {
+                els.fileListContainer.classList.add('hidden');
+                els.bottomBar.classList.add('hidden');
+                els.clearAllBtn.classList.add('hidden');
+                return;
+            }
+
+            els.fileListContainer.classList.remove('hidden');
+            els.bottomBar.classList.remove('hidden');
+            els.clearAllBtn.classList.remove('hidden');
+            els.selectedCount.textContent = `已選 ${filesData.length} 張`;
+
+            let pendingCount = 0, totalOriginal = 0, totalCompressed = 0;
+
+            els.fileList.innerHTML = filesData.map(file => {
+                if (file.status === 'pending') pendingCount++;
+                totalOriginal += file.originalSize;
+                if (file.compressedFile) totalCompressed += file.compressedFile.size;
+
+                let statusHtml = '';
+                if (file.status === 'done') statusHtml = `<span class="text-gray-300"><i class="fa-solid fa-arrow-right"></i></span><span class="text-green-600 font-semibold">${formatSize(file.compressedFile.size)}</span>`;
+                else if (file.status === 'compressing') statusHtml = `<span class="text-iosBlue"><i class="fa-solid fa-circle-notch fa-spin"></i> 處理中</span>`;
+                else if (file.status === 'error') statusHtml = `<span class="text-red-500"><i class="fa-solid fa-triangle-exclamation"></i> ${file.errorMessage || '失敗'}</span>`;
+
+                return `
+                    <li class="p-3 flex items-center gap-3 transition-opacity ${file.status === 'compressing' ? 'opacity-70 bg-blue-50/50' : ''}">
+                        <img src="${file.previewUrl}" class="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0 shadow-sm" />
+                        <div class="flex-1 min-w-0">
+                            <p class="text-sm font-medium text-gray-900 truncate">${file.name}</p>
+                            <div class="flex items-center gap-2 mt-1 text-xs">
+                                <span class="text-gray-500">${formatSize(file.originalSize)}</span>
+                                ${statusHtml}
+                            </div>
+                        </div>
+                        ${file.status === 'done' ? `<div class="text-green-500 px-2"><i class="fa-solid fa-check-circle text-xl"></i></div>` : `<button onclick="removeFile('${file.id}')" class="p-2 text-gray-400 hover:text-red-500 ${isCompressing ? 'hidden' : ''}"><i class="fa-solid fa-trash-can text-lg"></i></button>`}
+                    </li>
+                `;
+            }).join('');
+
+            if (pendingCount === 0 && filesData.some(f => f.status === 'done')) {
+                els.compressBtn.classList.add('hidden');
+                els.downloadBtn.classList.remove('hidden');
+                els.downloadBtn.style.display = 'flex';
+                els.savedSpace.classList.remove('hidden');
+                els.savedSpace.textContent = `節省了 ${formatSize(totalOriginal - totalCompressed)}`;
+            } else {
+                els.compressBtn.classList.remove('hidden');
+                els.compressBtn.style.display = 'flex';
+                els.downloadBtn.classList.add('hidden');
+                els.savedSpace.classList.add('hidden');
+                els.compressBtn.querySelector('span').textContent = `開始壓縮 (${pendingCount})`;
+            }
+        };
+
+        // 工具：File 轉 DataURL
+        const fileToDataURL = (file) => new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target.result);
+            reader.onerror = (e) => reject(e);
+            reader.readAsDataURL(file);
+        });
+
+        // 工具：DataURL 轉 File
+        const dataURLtoFile = (dataurl, filename) => {
+            let arr = dataurl.split(','), mime = arr[0].match(/:(.*?);/)[1],
+                bstr = atob(arr[1]), n = bstr.length, u8arr = new Uint8Array(n);
+            while(n--){ u8arr[n] = bstr.charCodeAt(n); }
+            return new File([u8arr], filename, {type: mime});
+        };
+
+        // 延遲工具：讓出主執行緒避免 UI 凍結
+        const yieldThread = () => new Promise(resolve => setTimeout(resolve, 50));
+
+        // [優化] 核心壓縮與 EXIF 保留邏輯
+        const processImage = async (fileData, qualityScore) => {
+            let processingFile = fileData.originalFile;
+            let exifStr = null;
+
+            // 1. 處理 HEIC 格式 (iOS 原生格式)
+            if (processingFile.type === 'image/heic' || processingFile.name.toLowerCase().endsWith('.heic')) {
+                try {
+                    const convertedBlob = await heic2any({ blob: processingFile, toType: "image/jpeg", quality: 0.9 });
+                    // 如果檔案包含多張圖，heic2any 會回傳 Array，我們取第一張
+                    const blobData = Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob;
+                    processingFile = new File([blobData], fileData.name, { type: "image/jpeg" });
+                } catch (e) {
+                    throw new Error("HEIC 解碼失敗");
+                }
+            }
+
+            // 2. 嘗試提取原圖的 EXIF (針對 JPEG)
+            if (processingFile.type === 'image/jpeg') {
+                try {
+                    const origDataUrl = await fileToDataURL(processingFile);
+                    const exifObj = piexif.load(origDataUrl);
+                    
+                    // [修復致命 Bug] 清除 EXIF 中的旋轉資訊，因為 Canvas 繪製時已經自動轉正了，不清除會造成二次旋轉！
+                    if (exifObj["0th"]) {
+                        exifObj["0th"][piexif.ImageIFD.Orientation] = 1;
+                    }
+                    exifObj["thumbnail"] = null; // 移除縮圖節省空間
+                    exifStr = piexif.dump(exifObj);
+                } catch (e) { 
+                    console.warn("無 EXIF 資訊或讀取失敗", e); 
+                }
+            }
+
+            await yieldThread(); // 讓出 CPU 渲染 UI
+
+            // 3. 透過 Canvas 壓縮圖片
+            const bmp = await createImageBitmap(processingFile);
+            let width = bmp.width, height = bmp.height;
+            const maxDim = 2500; // iOS 合理壓縮上限
+            if (width > maxDim || height > maxDim) {
+                const ratio = Math.min(maxDim / width, maxDim / height);
+                width = Math.round(width * ratio);
+                height = Math.round(height * ratio);
+            }
+            
+            const canvas = document.createElement('canvas');
+            canvas.width = width; canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF'; 
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(bmp, 0, 0, width, height);
+            bmp.close(); // [優化] 立即釋放 Bitmap 記憶體
+
+            await yieldThread();
+
+            // 將壓縮後的 Canvas 轉回 DataURL
+            let compressedDataUrl = canvas.toDataURL('image/jpeg', qualityScore / 100);
+
+            // [優化] 清理 Canvas 記憶體 (特別是 iOS Safari 容易 OOM)
+            canvas.width = 0; canvas.height = 0; 
+
+            // 4. 注入原本的 EXIF 資訊
+            if (exifStr && exifStr !== "Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00") {
+                try {
+                    compressedDataUrl = piexif.insert(exifStr, compressedDataUrl);
+                } catch (e) { console.warn("EXIF 注入失敗", e); }
+            }
+
+            await yieldThread();
+            return dataURLtoFile(compressedDataUrl, fileData.name);
+        };
+
+        // 點擊開始壓縮
+        els.compressBtn.addEventListener('click', async () => {
+            isCompressing = true;
+            document.body.classList.add('processing-lock'); // [優化] 加入視覺鎖定
+            
+            const quality = parseInt(els.qualitySlider.value);
+
+            for (let i = 0; i < filesData.length; i++) {
+                if (filesData[i].status === 'done' || filesData[i].status === 'error') continue;
+                
+                filesData[i].status = 'compressing';
+                renderList();
+                await yieldThread(); // 確保 UI 有時間更新狀態
+
+                try {
+                    const newFile = await processImage(filesData[i], quality);
+                    filesData[i].compressedFile = newFile;
+                    filesData[i].status = 'done';
+                } catch (error) {
+                    console.error("壓縮失敗", error);
+                    filesData[i].status = 'error';
+                    filesData[i].errorMessage = error.message || '壓縮失敗';
+                }
+            }
+
+            isCompressing = false;
+            document.body.classList.remove('processing-lock');
+            renderList();
+        });
+
+        // 儲存至相簿 (Web Share API)
+        els.downloadBtn.addEventListener('click', async () => {
+            const doneFiles = filesData.filter(f => f.status === 'done' && f.compressedFile).map(f => f.compressedFile);
+            if (doneFiles.length === 0) return;
+
+            // 嘗試使用原生的 Share API (iOS 支援直接儲存影像)
+            if (navigator.canShare && navigator.canShare({ files: doneFiles })) {
+                try {
+                    await navigator.share({
+                        files: doneFiles,
+                        title: '壓縮後的照片'
+                    });
+                    return; 
+                } catch (err) {
+                    // 使用者取消分享不視為錯誤
+                    if (err.name === 'AbortError') return;
+                    console.error("分享失敗，轉由傳統下載:", err);
+                }
+            }
+            
+            // Fallback：降級為傳統單檔連續下載
+            alert("即將開始下載圖片，系統可能會詢問「是否允許下載多個檔案」，請點選允許。");
+            doneFiles.forEach((file, index) => {
+                setTimeout(() => {
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(file);
+                    link.download = file.name;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    setTimeout(() => URL.revokeObjectURL(link.href), 5000); // 延遲釋放確保下載完成
+                }, index * 400); 
+            });
+        });
+
+    </script>
+</body>
+</html>
